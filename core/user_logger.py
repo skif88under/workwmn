@@ -16,17 +16,23 @@ async def init_db():
                 first_name TEXT,
                 last_name TEXT,
                 registered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                welcome_message_id INTEGER
+                welcome_message_id INTEGER,
+                is_premium INTEGER NOT NULL DEFAULT 0
             )
         """)
 
-        # Добавляем поле существующим базам данных без потери пользователей.
+        # Добавляем поля существующим базам данных без потери пользователей.
         cursor = await db.execute("PRAGMA table_info(users)")
         columns = {row[1] for row in await cursor.fetchall()}
 
         if "welcome_message_id" not in columns:
             await db.execute(
                 "ALTER TABLE users ADD COLUMN welcome_message_id INTEGER"
+            )
+
+        if "is_premium" not in columns:
+            await db.execute(
+                "ALTER TABLE users ADD COLUMN is_premium INTEGER NOT NULL DEFAULT 0"
             )
 
         # Очередь уведомлений сохраняется в SQLite и переживает перезапуск бота.
@@ -65,12 +71,15 @@ async def register_user(user: User):
     username = f"@{user.username}" if user.username else "Отсутствует"
     first_name = user.first_name or "Не указано"
     last_name = user.last_name or ""
+    is_premium = bool(user.is_premium)
+    premium_text = "Да ⭐" if is_premium else "Нет"
 
     notification_text = (
         "🆕 Новый пользователь запустил бота\n\n"
         f"👤 Имя: {first_name} {last_name}\n"
         f"🔗 Username: {username}\n"
-        f"🆔 ID: {user.id}"
+        f"🆔 ID: {user.id}\n"
+        f"⭐ Telegram Premium: {premium_text}"
     )
 
     async with aiosqlite.connect(DB_PATH) as db:
@@ -81,6 +90,22 @@ async def register_user(user: User):
         exists = await cursor.fetchone()
 
         if exists:
+            # При каждом /start обновляем профиль и актуальный статус Premium.
+            await db.execute("""
+                UPDATE users
+                SET username = ?,
+                    first_name = ?,
+                    last_name = ?,
+                    is_premium = ?
+                WHERE user_id = ?
+            """, (
+                user.username,
+                user.first_name,
+                user.last_name,
+                int(is_premium),
+                user.id
+            ))
+            await db.commit()
             return False
 
         # Регистрация и постановка уведомления в очередь — одна транзакция.
@@ -89,14 +114,16 @@ async def register_user(user: User):
                 user_id,
                 username,
                 first_name,
-                last_name
+                last_name,
+                is_premium
             )
-            VALUES (?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?)
         """, (
             user.id,
             user.username,
             user.first_name,
-            user.last_name
+            user.last_name,
+            int(is_premium)
         ))
 
         await db.execute(
