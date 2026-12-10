@@ -22,6 +22,11 @@ from core.user_logger import (
     get_next_notification,
     delete_notification,
 )
+from core.central_db import (
+    init_central_db,
+    register_central_user,
+    close_central_db,
+)
 
 
 logging.basicConfig(
@@ -123,8 +128,11 @@ async def main():
     notification_task = None
 
     try:
-        logger.info("Инициализация базы данных...")
+        logger.info("Инициализация локальной базы данных...")
         await init_db()
+
+        logger.info("Подключение к общей PostgreSQL...")
+        await init_central_db()
 
         logger.info("Загрузка модулей...")
         menu_items = await load_modules(bot, dp)
@@ -135,10 +143,24 @@ async def main():
 
         @dp.message(CommandStart())
         async def start_handler(message: Message):
-            user_id = message.from_user.id
+            user = message.from_user
+            user_id = user.id
             logger.info("Получена команда /start от user_id=%s", user_id)
 
-            await register_user(message.from_user)
+            # Локальная регистрация и очередь уведомлений сохраняются как раньше.
+            await register_user(user)
+
+            # Общая БД хранит отдельную запись для каждой пары пользователь + бот.
+            try:
+                await register_central_user(user)
+            except Exception:
+                # Не блокируем /start при временной ошибке центральной БД.
+                # Следующий /start повторит upsert и обновит данные.
+                logger.exception(
+                    "Не удалось записать пользователя user_id=%s "
+                    "в общую PostgreSQL",
+                    user_id
+                )
 
             # При каждом /start отправляем новое приветствие.
             # Регистрация и уведомление в чат БД остаются только для новых пользователей.
@@ -190,6 +212,7 @@ async def main():
             except asyncio.CancelledError:
                 pass
 
+        await close_central_db()
         await bot.session.close()
         logger.info("Сессия бота закрыта")
 
