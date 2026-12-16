@@ -16,6 +16,8 @@ from aiogram.types import (
     Message,
 )
 
+from config import BOT_NAME
+from core.central_db import get_central_user_ids
 from core.user_logger import DB_PATH
 
 
@@ -99,13 +101,17 @@ async def get_broadcast_status():
 
 
 async def get_user_count():
-    async with aiosqlite.connect(DB_PATH) as db:
-        cursor = await db.execute("SELECT COUNT(*) FROM users")
-        return (await cursor.fetchone())[0]
+    # Источник аудитории — центральная PostgreSQL, а не локальная users.
+    user_ids = await get_central_user_ids()
+    return len(user_ids)
 
 
 async def start_campaign():
-    """Создаёт устойчивую SQLite-очередь для подтверждённой рассылки."""
+    """Сохраняет снимок аудитории PostgreSQL в устойчивой локальной очереди."""
+    # Если PostgreSQL недоступна, функция завершится ошибкой и не начнёт
+    # рассылку по пустой или устаревшей локальной базе.
+    user_ids = await get_central_user_ids()
+
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             "SELECT campaign_active FROM broadcast_state WHERE id = 1"
@@ -116,12 +122,11 @@ async def start_campaign():
             return None
 
         await db.execute("DELETE FROM broadcast_queue")
-        await db.execute("""
-            INSERT INTO broadcast_queue (user_id)
-            SELECT user_id FROM users ORDER BY user_id
-        """)
-        cursor = await db.execute("SELECT COUNT(*) FROM broadcast_queue")
-        total = (await cursor.fetchone())[0]
+        await db.executemany(
+            "INSERT INTO broadcast_queue (user_id) VALUES (?)",
+            [(user_id,) for user_id in user_ids]
+        )
+        total = len(user_ids)
 
         await db.execute("""
             UPDATE broadcast_state
@@ -254,6 +259,16 @@ async def setup(bot: Bot, dp: Dispatcher):
             await message.answer("Команду рассылки можно запускать только в личном чате с ботом.")
             return
 
+        try:
+            total = await get_user_count()
+        except Exception:
+            logger.exception("Не удалось получить аудиторию из центральной PostgreSQL")
+            await message.answer(
+                "Не удалось подключиться к центральной базе пользователей. "
+                "Рассылка не запущена. Проверь DATABASE_URL и подключение к PostgreSQL."
+            )
+            return
+
         status = await get_broadcast_status()
         if status and status[0]:
             await message.answer(
@@ -261,9 +276,10 @@ async def setup(bot: Bot, dp: Dispatcher):
             )
             return
 
-        total = await get_user_count()
         if total == 0:
-            await message.answer("В базе пока нет пользователей для рассылки.")
+            await message.answer(
+                f"В центральной базе пока нет пользователей для бота {BOT_NAME}."
+            )
             return
 
         keyboard = InlineKeyboardMarkup(
@@ -293,9 +309,22 @@ async def setup(bot: Bot, dp: Dispatcher):
             await callback.answer("Нет доступа.", show_alert=True)
             return
 
-        total = await start_campaign()
+        try:
+            total = await start_campaign()
+        except Exception:
+            logger.exception("Не удалось сформировать очередь из центральной PostgreSQL")
+            await callback.answer(
+                "Не удалось получить пользователей из центральной базы.",
+                show_alert=True
+            )
+            return
+
         if total is None:
             await callback.answer("Рассылка уже запущена.", show_alert=True)
+            return
+
+        if total == 0:
+            await callback.answer("В центральной базе нет пользователей этого бота.", show_alert=True)
             return
 
         await callback.message.edit_text(
