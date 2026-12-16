@@ -29,7 +29,6 @@ async def init_central_db() -> bool:
         command_timeout=30,
     )
 
-    # Проверяем наличие таблицы и нужных столбцов, ничего не создавая и не меняя.
     async with _pool.acquire() as connection:
         await connection.fetchval("SELECT 1")
         await connection.fetch(
@@ -66,7 +65,7 @@ async def get_central_user_ids() -> list[int]:
     if _pool is None:
         raise RuntimeError(
             "Нет подключения к центральной PostgreSQL. "
-            "Рассылка остановлена, локальная SQLite не используется как источник."
+            "Локальная SQLite не используется как источник аудитории."
         )
 
     rows = await _pool.fetch(
@@ -74,6 +73,32 @@ async def get_central_user_ids() -> list[int]:
         BOT_NAME,
     )
     return [row["tg_id"] for row in rows]
+
+
+async def get_central_users_page(offset: int, limit: int):
+    """Возвращает страницу пользователей и общее количество для текущего бота."""
+    if _pool is None:
+        raise RuntimeError("Нет подключения к центральной PostgreSQL.")
+
+    async with _pool.acquire() as connection:
+        total = await connection.fetchval(
+            "SELECT COUNT(*) FROM bot_users WHERE bot = $1",
+            BOT_NAME,
+        )
+        rows = await connection.fetch(
+            """
+            SELECT tg_id, tagname, premium
+            FROM bot_users
+            WHERE bot = $1
+            ORDER BY tg_id
+            OFFSET $2 LIMIT $3
+            """,
+            BOT_NAME,
+            offset,
+            limit,
+        )
+
+    return [dict(row) for row in rows], total
 
 
 async def close_central_db() -> None:
