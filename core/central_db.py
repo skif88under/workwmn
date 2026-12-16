@@ -61,6 +61,21 @@ async def register_central_user(user: User) -> None:
     )
 
 
+async def get_central_user_ids() -> list[int]:
+    """Возвращает Telegram ID пользователей только текущего бота."""
+    if _pool is None:
+        raise RuntimeError(
+            "Нет подключения к центральной PostgreSQL. "
+            "Рассылка остановлена, локальная SQLite не используется как источник."
+        )
+
+    rows = await _pool.fetch(
+        "SELECT tg_id FROM bot_users WHERE bot = $1 ORDER BY tg_id",
+        BOT_NAME,
+    )
+    return [row["tg_id"] for row in rows]
+
+
 async def close_central_db() -> None:
     """Закрывает пул соединений с общей PostgreSQL."""
     global _pool
